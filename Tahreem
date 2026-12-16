@@ -1,0 +1,404 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Infinite Valley of Red Roses</title>
+    <style>
+        * {
+            box-sizing: border-box;
+            -webkit-touch-callout: none;
+            -webkit-user-select: none;
+            user-select: none;
+            touch-action: none;
+        }
+        body {
+            margin: 0;
+            overflow: hidden;
+            background-color: #ff9a76;
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+        }
+        #ui {
+            position: absolute;
+            top: 16px;
+            left: 16px;
+            right: 16px;
+            color: white;
+            background: rgba(20, 10, 15, 0.5);
+            padding: 12px 16px;
+            border-radius: 12px;
+            backdrop-filter: blur(6px);
+            -webkit-backdrop-filter: blur(6px);
+            pointer-events: none;
+            border: 1px solid rgba(255, 255, 255, 0.15);
+            max-width: 340px;
+        }
+        h1 {
+            margin: 0 0 4px 0;
+            font-size: 1.05rem;
+            color: #ffccd5;
+        }
+        p {
+            margin: 2px 0;
+            font-size: 0.8rem;
+            color: #f0f0f0;
+        }
+        /* Virtual Joystick Visuals */
+        #joy-base {
+            position: absolute;
+            width: 110px;
+            height: 110px;
+            border-radius: 50%;
+            background: rgba(255, 255, 255, 0.15);
+            border: 2px solid rgba(255, 255, 255, 0.35);
+            transform: translate(-50%, -50%);
+            display: none;
+            pointer-events: none;
+        }
+        #joy-knob {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            width: 44px;
+            height: 44px;
+            border-radius: 50%;
+            background: rgba(255, 204, 213, 0.75);
+            transform: translate(-50%, -50%);
+        }
+    </style>
+</head>
+<body>
+    <div id="ui">
+        <h1>Valley of Endless Roses</h1>
+        <p><b>Left side:</b> Drag thumb to walk</p>
+        <p><b>Right side:</b> Drag thumb to look around</p>
+    </div>
+
+    <div id="joy-base">
+        <div id="joy-knob"></div>
+    </div>
+
+    <!-- Load Three.js from CDN -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+
+    <script>
+        // --- 1. SCENE, CAMERA, RENDERER & ATMOSPHERE ---
+        const scene = new THREE.Scene();
+        const skyColor = new THREE.Color(0xffb5a7);
+        scene.background = skyColor;
+        scene.fog = new THREE.FogExp2(0xffb5a7, 0.017);
+
+        const camera = new THREE.PerspectiveCamera(68, window.innerWidth / window.innerHeight, 0.1, 130);
+        camera.position.set(0, 2.2, 0);
+
+        const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance" });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        // Cap pixel ratio at 1.5 for smooth mobile framerates
+        renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
+        document.body.appendChild(renderer.domElement);
+
+        // --- 2. LIGHTING ---
+        const ambientLight = new THREE.HemisphereLight(0xffe5d9, 0x2d4c1e, 0.9);
+        scene.add(ambientLight);
+
+        const sunLight = new THREE.DirectionalLight(0xffeedd, 1.1);
+        sunLight.position.set(50, 80, -60);
+        scene.add(sunLight);
+
+        // --- 3. VALLEY TERRAIN MATH ---
+        function getTerrainHeight(x, z) {
+            const valleyWalls = Math.pow(Math.abs(x) * 0.032, 2.15) * 8;
+            const rollingHills = Math.sin(x * 0.07) * Math.cos(z * 0.07) * 1.8
+                               + Math.sin(x * 0.18 + z * 0.14) * 0.5;
+            return valleyWalls + rollingHills;
+        }
+
+        function pseudoRandom(x, z) {
+            const n = Math.sin(x * 12.9898 + z * 78.233) * 43758.5453;
+            return n - Math.floor(n);
+        }
+
+        // --- 4. SHARED GEOMETRIES & MATERIALS ---
+        const groundMat = new THREE.MeshStandardMaterial({
+            color: 0x386628,
+            roughness: 0.9,
+            flatShading: true
+        });
+
+        const stemMat = new THREE.MeshStandardMaterial({ color: 0x1e4d18, roughness: 0.8 });
+        const leafMat = new THREE.MeshStandardMaterial({ color: 0x2b6e22, roughness: 0.7 });
+
+        const roseColors = [0xd90429, 0xef233c, 0x9b0014, 0xc9184a];
+        const roseMats = roseColors.map(c => new THREE.MeshStandardMaterial({
+            color: c,
+            roughness: 0.45
+        }));
+
+        const stemGeo = new THREE.CylinderGeometry(0.025, 0.035, 1, 5);
+        stemGeo.translate(0, 0.5, 0);
+
+        const leafGeo = new THREE.ConeGeometry(0.12, 0.3, 4);
+        leafGeo.scale(1, 1, 0.2);
+
+        const budGeo = new THREE.ConeGeometry(0.11, 0.32, 6);
+        budGeo.translate(0, 0.16, 0);
+
+        const outerPetalGeo = new THREE.DodecahedronGeometry(0.24, 1);
+        outerPetalGeo.scale(1.1, 0.75, 1.1);
+        const innerPetalGeo = new THREE.DodecahedronGeometry(0.15, 0);
+        innerPetalGeo.translate(0, 0.08, 0);
+
+        // --- 5. PROCEDURAL ROSE BUILDER ---
+        function createRoseMesh(isBloomed, colorMat, scale, rotationY) {
+            const roseGroup = new THREE.Group();
+
+            const stemHeight = 0.7 + scale * 0.5;
+            const stem = new THREE.Mesh(stemGeo, stemMat);
+            stem.scale.set(1, stemHeight, 1);
+            roseGroup.add(stem);
+
+            const leaf1 = new THREE.Mesh(leafGeo, leafMat);
+            leaf1.position.set(0.08, stemHeight * 0.45, 0);
+            leaf1.rotation.set(0.3, 0, -0.9);
+            roseGroup.add(leaf1);
+
+            const leaf2 = new THREE.Mesh(leafGeo, leafMat);
+            leaf2.position.set(-0.08, stemHeight * 0.65, 0.04);
+            leaf2.rotation.set(-0.3, 0.5, 0.9);
+            roseGroup.add(leaf2);
+
+            if (isBloomed) {
+                const outer = new THREE.Mesh(outerPetalGeo, colorMat);
+                outer.position.y = stemHeight;
+                roseGroup.add(outer);
+
+                const inner = new THREE.Mesh(innerPetalGeo, colorMat);
+                inner.position.y = stemHeight + 0.04;
+                inner.rotation.y = 0.8;
+                roseGroup.add(inner);
+            } else {
+                const bud = new THREE.Mesh(budGeo, colorMat);
+                bud.position.y = stemHeight;
+                roseGroup.add(bud);
+
+                const sepal = new THREE.Mesh(budGeo, stemMat);
+                sepal.scale.set(1.08, 0.45, 1.08);
+                sepal.position.y = stemHeight - 0.01;
+                roseGroup.add(sepal);
+            }
+
+            roseGroup.scale.setScalar(scale);
+            roseGroup.rotation.y = rotationY;
+            return roseGroup;
+        }
+
+        // --- 6. INFINITE CHUNK SYSTEM (Mobile Optimized) ---
+        const CHUNK_SIZE = 24;
+        const RENDER_DISTANCE = 3;
+        const activeChunks = new Map();
+
+        function generateChunk(cx, cz) {
+            const chunkGroup = new THREE.Group();
+            const startX = cx * CHUNK_SIZE;
+            const startZ = cz * CHUNK_SIZE;
+
+            const segments = 12;
+            const planeGeo = new THREE.PlaneGeometry(CHUNK_SIZE, CHUNK_SIZE, segments, segments);
+            planeGeo.rotateX(-Math.PI / 2);
+
+            const posAttr = planeGeo.attributes.position;
+            for (let i = 0; i < posAttr.count; i++) {
+                const vx = posAttr.getX(i) + startX + CHUNK_SIZE / 2;
+                const vz = posAttr.getZ(i) + startZ + CHUNK_SIZE / 2;
+                posAttr.setY(i, getTerrainHeight(vx, vz));
+            }
+            planeGeo.computeVertexNormals();
+
+            const groundMesh = new THREE.Mesh(planeGeo, groundMat);
+            groundMesh.position.set(startX + CHUNK_SIZE / 2, 0, startZ + CHUNK_SIZE / 2);
+            chunkGroup.add(groundMesh);
+
+            const rosesPerChunk = 45;
+            for (let i = 0; i < rosesPerChunk; i++) {
+                const rx = startX + pseudoRandom(cx * 100 + i, cz) * CHUNK_SIZE;
+                const rz = startZ + pseudoRandom(cx, cz * 100 + i) * CHUNK_SIZE;
+
+                if (Math.abs(rx) > 45 && pseudoRandom(rx, rz) > 0.35) continue;
+
+                const ry = getTerrainHeight(rx, rz);
+                const seed = pseudoRandom(rx * 1.7, rz * 2.3);
+
+                const isBloomed = seed > 0.30;
+                const colorMat = roseMats[Math.floor(seed * roseMats.length)];
+                const scale = 0.8 + pseudoRandom(rz, rx) * 0.65;
+                const rotY = seed * Math.PI * 2;
+
+                const rose = createRoseMesh(isBloomed, colorMat, scale, rotY);
+                rose.position.set(rx, ry - 0.05, rz);
+                rose.rotation.x = (pseudoRandom(rx, i) - 0.5) * 0.25;
+                rose.rotation.z = (pseudoRandom(rz, i) - 0.5) * 0.25;
+
+                chunkGroup.add(rose);
+            }
+
+            scene.add(chunkGroup);
+            return chunkGroup;
+        }
+
+        function updateChunks() {
+            const playerChunkX = Math.floor(camera.position.x / CHUNK_SIZE);
+            const playerChunkZ = Math.floor(camera.position.z / CHUNK_SIZE);
+            const neededKeys = new Set();
+
+            for (let x = playerChunkX - RENDER_DISTANCE; x <= playerChunkX + RENDER_DISTANCE; x++) {
+                for (let z = playerChunkZ - RENDER_DISTANCE; z <= playerChunkZ + RENDER_DISTANCE; z++) {
+                    const key = `${x},${z}`;
+                    neededKeys.add(key);
+                    if (!activeChunks.has(key)) {
+                        activeChunks.set(key, generateChunk(x, z));
+                    }
+                }
+            }
+
+            for (const [key, chunk] of activeChunks.entries()) {
+                if (!neededKeys.has(key)) {
+                    scene.remove(chunk);
+                    activeChunks.delete(key);
+                }
+            }
+        }
+
+        // --- 7. DUAL-THUMB TOUCH & DESKTOP CONTROLS ---
+        const joyBase = document.getElementById('joy-base');
+        const joyKnob = document.getElementById('joy-knob');
+
+        let moveTouchId = null;
+        let moveOrigin = { x: 0, y: 0 };
+        let moveVector = { x: 0, y: 0 };
+
+        let lookTouchId = null;
+        let lastLook = { x: 0, y: 0 };
+
+        let yaw = 0;
+        let pitch = -0.08;
+        const maxJoyRadius = 45;
+
+        window.addEventListener('touchstart', (e) => {
+            for (const touch of e.changedTouches) {
+                // Left half of screen = Move Joystick
+                if (touch.clientX < window.innerWidth * 0.5 && moveTouchId === null) {
+                    moveTouchId = touch.identifier;
+                    moveOrigin = { x: touch.clientX, y: touch.clientY };
+                    moveVector = { x: 0, y: 0 };
+
+                    joyBase.style.left = `${touch.clientX}px`;
+                    joyBase.style.top = `${touch.clientY}px`;
+                    joyBase.style.display = 'block';
+                    joyKnob.style.transform = `translate(-50%, -50%)`;
+                }
+                // Right half of screen = Camera Look
+                else if (touch.clientX >= window.innerWidth * 0.5 && lookTouchId === null) {
+                    lookTouchId = touch.identifier;
+                    lastLook = { x: touch.clientX, y: touch.clientY };
+                }
+            }
+        }, { passive: false });
+
+        window.addEventListener('touchmove', (e) => {
+            e.preventDefault();
+            for (const touch of e.changedTouches) {
+                if (touch.identifier === moveTouchId) {
+                    let dx = touch.clientX - moveOrigin.x;
+                    let dy = touch.clientY - moveOrigin.y;
+                    const dist = Math.hypot(dx, dy);
+
+                    if (dist > maxJoyRadius) {
+                        dx = (dx / dist) * maxJoyRadius;
+                        dy = (dy / dist) * maxJoyRadius;
+                    }
+
+                    joyKnob.style.transform = `translate(calc(-50% + ${dx}px), calc(-50% + ${dy}px))`;
+                    moveVector.x = dx / maxJoyRadius;
+                    moveVector.y = dy / maxJoyRadius;
+                }
+                else if (touch.identifier === lookTouchId) {
+                    const dx = touch.clientX - lastLook.x;
+                    const dy = touch.clientY - lastLook.y;
+                    lastLook = { x: touch.clientX, y: touch.clientY };
+
+                    yaw -= dx * 0.0055;
+                    pitch -= dy * 0.0055;
+                    pitch = Math.max(-Math.PI / 2.2, Math.min(Math.PI / 2.2, pitch));
+                }
+            }
+        }, { passive: false });
+
+        function endTouch(e) {
+            for (const touch of e.changedTouches) {
+                if (touch.identifier === moveTouchId) {
+                    moveTouchId = null;
+                    moveVector = { x: 0, y: 0 };
+                    joyBase.style.display = 'none';
+                }
+                else if (touch.identifier === lookTouchId) {
+                    lookTouchId = null;
+                }
+            }
+        }
+        window.addEventListener('touchend', endTouch);
+        window.addEventListener('touchcancel', endTouch);
+
+        // Keep keyboard support too if opened on desktop
+        const keys = {};
+        window.addEventListener('keydown', (e) => keys[e.code] = true);
+        window.addEventListener('keyup', (e) => keys[e.code] = false);
+
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        });
+
+        // --- 8. ANIMATION LOOP ---
+        const clock = new THREE.Clock();
+
+        function animate() {
+            requestAnimationFrame(animate);
+            const delta = Math.min(clock.getDelta(), 0.1);
+            const time = clock.getElapsedTime();
+
+            camera.rotation.order = 'YXZ';
+            camera.rotation.y = yaw;
+            camera.rotation.x = pitch;
+
+            const speed = 8.5;
+            const forward = new THREE.Vector3(-Math.sin(yaw), 0, -Math.cos(yaw));
+            const right = new THREE.Vector3(Math.cos(yaw), 0, -Math.sin(yaw));
+
+            // Touch Joystick Movement
+            let forwardInput = -moveVector.y;
+            let rightInput = moveVector.x;
+
+            // Optional Keyboard fallback
+            if (keys['KeyW'] || keys['ArrowUp']) forwardInput += 1;
+            if (keys['KeyS'] || keys['ArrowDown']) forwardInput -= 1;
+            if (keys['KeyD'] || keys['ArrowRight']) rightInput += 1;
+            if (keys['KeyA'] || keys['ArrowLeft']) rightInput -= 1;
+
+            camera.position.addScaledVector(forward, forwardInput * speed * delta);
+            camera.position.addScaledVector(right, rightInput * speed * delta);
+
+            const groundY = getTerrainHeight(camera.position.x, camera.position.z);
+            const isMoving = Math.abs(forwardInput) > 0.05 || Math.abs(rightInput) > 0.05;
+            const bob = isMoving ? Math.sin(time * 9) * 0.07 : 0;
+            camera.position.y += ((groundY + 1.85 + bob) - camera.position.y) * 0.15;
+
+            updateChunks();
+            renderer.render(scene, camera);
+        }
+
+        updateChunks();
+        animate();
+    </script>
+</body>
+</html>
